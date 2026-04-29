@@ -1,0 +1,7 @@
+spond_upload*.py
+spond_gui_copy.py
+*.spec
+dist/
+build/
+__pycache__/
+*.pyc
