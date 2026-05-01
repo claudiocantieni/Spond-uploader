@@ -6,6 +6,14 @@ Starten: python3 spond_gui.py  (oder Doppelklick auf Windows)
 
 import sys, re, datetime, unicodedata, asyncio, threading, json, os
 import tempfile, webbrowser
+
+# SSL-Zertifikate für PyInstaller-Bundle setzen
+try:
+    import certifi
+    os.environ["SSL_CERT_FILE"] = certifi.where()
+    os.environ["REQUESTS_CA_BUNDLE"] = certifi.where()
+except ImportError:
+    pass
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -26,6 +34,17 @@ UNTERGRUPPE_IDS = {
 }
 JAHR     = 2026
 ZEITZONE = "+02:00"
+
+# Mitglieder die nie als Eingeladene erscheinen (ausser als Trainer/Veranstalter)
+AUSGESCHLOSSENE = [
+    "Adriano Iseppi",
+    "Corina Müller",
+    "Franco Züger",
+    "Hannes Mark",
+    "Livio Matossi",
+    "Markus Schüpbach",
+    "Peter Alder",
+]
 
 # ══════════════════════════════════════════════════════════════
 #  LOGIK
@@ -137,6 +156,8 @@ def excel_einlesen(pfad):
                 "location":  {"feature": (ort or "").strip()},
                 "description": "\n".join(beschreibung_teile),
                 "recipients": {"group": gr},
+                "autoReminderType": "REMIND_48H_BEFORE",
+                "rsvpDate": (start - datetime.timedelta(hours=24)).strftime(f"%Y-%m-%dT%H:%M:%S{ZEITZONE}"),
                 "type": "EVENT", "visibility": "INVITEES",
             })
     return events, uebersprungen
@@ -203,7 +224,12 @@ HTML = """<!DOCTYPE html>
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
          background: #0f0f1a; color: #e0e0e0; min-height: 100vh; }
   header { background: #1a5276; padding: 18px 24px;
-           font-size: 1.3rem; font-weight: 700; color: white; }
+           font-size: 1.3rem; font-weight: 700; color: white;
+           display: flex; align-items: center; justify-content: space-between; }
+  #btn-quit { background: transparent; border: 1px solid rgba(255,255,255,.4);
+              color: white; font-size: 0.85rem; font-weight: 500;
+              padding: 6px 16px; border-radius: 6px; cursor: pointer; }
+  #btn-quit:hover { background: rgba(255,255,255,.15); opacity: 1; }
   .container { max-width: 960px; margin: 0 auto; padding: 20px; }
   .card { background: #1a1a2e; border-radius: 10px; padding: 20px; margin-bottom: 16px; }
   label { font-size: 0.85rem; color: #aaa; display: block; margin-bottom: 5px; margin-top: 12px; }
@@ -242,7 +268,10 @@ HTML = """<!DOCTYPE html>
 </style>
 </head>
 <body>
-<header>Spond Uploader — Engadin Nordic</header>
+<header>
+  <span>Spond Uploader — Engadin Nordic</span>
+  <button id="btn-quit" onclick="beenden()">Beenden</button>
+</header>
 <div class="container">
   <div class="card">
     <div class="row2">
@@ -351,6 +380,12 @@ function uploadBestaetigen() {
 }
 function closeConfirm() { document.getElementById('confirm-overlay').classList.remove('show'); }
 
+async function beenden() {
+  if (!confirm('Spond Uploader beenden?')) return;
+  await fetch('/quit', { method: 'POST' }).catch(() => {});
+  document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#aaa;background:#0f0f1a"><p>Spond Uploader wurde beendet. Dieser Tab kann geschlossen werden.</p></div>';
+}
+
 async function hochladen() {
   closeConfirm();
   clearOutput();
@@ -439,11 +474,17 @@ def run_hochladen(pfad, write, email=None, passwort=None):
         post_headers = {"Authorization": f"Bearer {auth_token}"}
         erfolgreich = fehler = 0
 
+        ausgeschlossen_ids = set(trainer_aufloesen_ids(AUSGESCHLOSSENE, id_map))
+
         for i, event in enumerate(events, 1):
             api_event = {k: v for k, v in event.items() if not k.startswith("_")}
             owner_ids = trainer_aufloesen_ids(event.get("_trainer_namen", []), id_map)
             if owner_ids:
                 api_event["owners"] = [{"id": pid} for pid in owner_ids]
+            # Ausgeschlossene nicht einladen, ausser sie sind Trainer
+            exclude = ausgeschlossen_ids - set(owner_ids)
+            if exclude:
+                api_event["recipients"]["group"]["excludedMembers"] = [{"id": pid} for pid in exclude]
             datum_str = event["_datum"].strftime("%d.%m.")
             label     = event["_spond_label"]
             titel     = event["_titel"][:30]
@@ -513,20 +554,39 @@ class Handler(BaseHTTPRequestHandler):
             self._text("Not found", 404)
 
     def do_POST(self):
+        if self.path == "/quit":
+            self._text("bye")
+            threading.Thread(target=self.server.shutdown).start()
+            return
         if self.path == "/upload":
-            import cgi, uuid
-            ctype, pdict = cgi.parse_header(self.headers.get("Content-Type", ""))
-            pdict["boundary"] = pdict.get("boundary", "").encode()
-            pdict["CONTENT-LENGTH"] = int(self.headers.get("Content-Length", 0))
-            form = cgi.parse_multipart(self.rfile, pdict)
-            file_data = form.get("file", [None])[0]
-            email     = (form.get("email",    [b""])[0] or b"").decode() if isinstance(form.get("email",    [b""])[0], bytes) else (form.get("email",    [""])[0] or "")
-            passwort  = (form.get("passwort", [b""])[0] or b"").decode() if isinstance(form.get("passwort", [b""])[0], bytes) else (form.get("passwort", [""])[0] or "")
+            import uuid
+            from email.parser import BytesFeedParser
+            from email.policy import compat32
+            content_type   = self.headers.get("Content-Type", "")
+            content_length = int(self.headers.get("Content-Length", 0))
+            boundary_match = re.search(r'boundary=([^\s;]+)', content_type)
+            if not boundary_match:
+                self._json({"ok": False, "error": "Ungültiger Content-Type"}); return
+            boundary = boundary_match.group(1).strip('"')
+            raw_data = self.rfile.read(content_length)
+            msg_data = f"Content-Type: multipart/form-data; boundary={boundary}\r\n\r\n".encode() + raw_data
+            parser = BytesFeedParser(policy=compat32)
+            parser.feed(msg_data)
+            msg = parser.close()
+            form = {}
+            for part in msg.get_payload():
+                if isinstance(part, str): continue
+                cd = part.get("Content-Disposition", "")
+                m = re.search(r'name="([^"]+)"', cd)
+                if m: form[m.group(1)] = part.get_payload(decode=True)
+            file_data = form.get("file")
+            email     = (form.get("email")    or b"").decode()
+            passwort  = (form.get("passwort") or b"").decode()
             if file_data is None or not email or not passwort:
                 self._json({"ok": False, "error": "Datei, Email und Passwort benoetigt"}); return
             tmp = os.path.join(_tmp_dir, "upload.xlsx")
             with open(tmp, "wb") as f:
-                f.write(file_data if isinstance(file_data, bytes) else file_data.encode("latin-1"))
+                f.write(file_data)
             sid = str(uuid.uuid4())
             _sessions[sid] = {"email": email, "passwort": passwort, "pfad": tmp}
             self._json({"ok": True, "session": sid})
