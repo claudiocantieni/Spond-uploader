@@ -35,17 +35,6 @@ UNTERGRUPPE_IDS = {
 JAHR     = 2026
 ZEITZONE = "+02:00"
 
-# Mitglieder die nie als Eingeladene erscheinen (ausser als Trainer/Veranstalter)
-AUSGESCHLOSSENE = [
-    "Adriano Iseppi",
-    "Corina Müller",
-    "Franco Züger",
-    "Hannes Mark",
-    "Livio Matossi",
-    "Markus Schüpbach",
-    "Peter Alder",
-]
-
 # ══════════════════════════════════════════════════════════════
 #  LOGIK
 # ══════════════════════════════════════════════════════════════
@@ -143,23 +132,25 @@ def excel_einlesen(pfad):
         beschreibung_teile = []
         if trainer:   beschreibung_teile.append(f"Trainer: {', '.join(trainer)}")
         if bemerkung: beschreibung_teile.append(str(bemerkung))
-        for (label, untergruppe_id) in ziele:
-            gr = {"id": GRUPPE_ID_HAUPT}
-            if untergruppe_id:
-                gr["subGroups"] = [{"id": untergruppe_id}]
-            events.append({
-                "_titel": training.strip(), "_datum": aktuelles_datum,
-                "_spond_label": label, "_trainer_namen": trainer,
-                "heading": training.strip(),
-                "startTimestamp": start.strftime(f"%Y-%m-%dT%H:%M:%S{ZEITZONE}"),
-                "endTimestamp":   ende.strftime(f"%Y-%m-%dT%H:%M:%S{ZEITZONE}"),
-                "location":  {"feature": (ort or "").strip()},
-                "description": "\n".join(beschreibung_teile),
-                "recipients": {"group": gr},
-                "autoReminderType": "REMIND_48H_BEFORE",
-                "rsvpDate": (start - datetime.timedelta(hours=24)).strftime(f"%Y-%m-%dT%H:%M:%S{ZEITZONE}"),
-                "type": "EVENT", "visibility": "INVITEES",
-            })
+        # Alle Untergruppen in einem Event zusammenführen
+        gr = {"id": GRUPPE_ID_HAUPT}
+        untergruppen = [uid for (_, uid) in ziele if uid is not None]
+        if untergruppen:
+            gr["subGroups"] = [{"id": uid} for uid in untergruppen]
+        label = " / ".join(l for (l, _) in ziele)
+        events.append({
+            "_titel": training.strip(), "_datum": aktuelles_datum,
+            "_spond_label": label, "_trainer_namen": trainer,
+            "heading": training.strip(),
+            "startTimestamp": start.strftime(f"%Y-%m-%dT%H:%M:%S{ZEITZONE}"),
+            "endTimestamp":   ende.strftime(f"%Y-%m-%dT%H:%M:%S{ZEITZONE}"),
+            "location":  {"feature": (ort or "").strip()},
+            "description": "\n".join(beschreibung_teile),
+            "recipients": {"group": gr},
+            "autoReminderType": "REMIND_48H_BEFORE",
+            "rsvpDate": (start - datetime.timedelta(hours=24)).strftime(f"%Y-%m-%dT%H:%M:%S{ZEITZONE}"),
+            "type": "EVENT", "visibility": "INVITEES",
+        })
     return events, uebersprungen
 
 def _norm(t):
@@ -474,17 +465,11 @@ def run_hochladen(pfad, write, email=None, passwort=None):
         post_headers = {"Authorization": f"Bearer {auth_token}"}
         erfolgreich = fehler = 0
 
-        ausgeschlossen_ids = set(trainer_aufloesen_ids(AUSGESCHLOSSENE, id_map))
-
         for i, event in enumerate(events, 1):
             api_event = {k: v for k, v in event.items() if not k.startswith("_")}
             owner_ids = trainer_aufloesen_ids(event.get("_trainer_namen", []), id_map)
             if owner_ids:
                 api_event["owners"] = [{"id": pid} for pid in owner_ids]
-            # Ausgeschlossene nicht einladen, ausser sie sind Trainer
-            exclude = ausgeschlossen_ids - set(owner_ids)
-            if exclude:
-                api_event["recipients"]["group"]["excludedMembers"] = [{"id": pid} for pid in exclude]
             datum_str = event["_datum"].strftime("%d.%m.")
             label     = event["_spond_label"]
             titel     = event["_titel"][:30]
@@ -492,12 +477,12 @@ def run_hochladen(pfad, write, email=None, passwort=None):
                 response = await s.clientsession.post(
                     "https://api.spond.com/core/v1/sponds",
                     json=api_event, headers=post_headers)
-                body = await response.text()
+                body_text = await response.text()
                 if response.status in (200, 201):
                     write(sse_line(f"  [{i:02d}/{len(events)}]  {datum_str}  {titel:<30}  -> {label}", "ok"))
                     erfolgreich += 1
                 else:
-                    write(sse_line(f"  [{i:02d}/{len(events)}]  {datum_str}  {titel}  FEHLER {response.status}: {body[:80]}", "err"))
+                    write(sse_line(f"  [{i:02d}/{len(events)}]  {datum_str}  {titel}  FEHLER {response.status}: {body_text[:80]}", "err"))
                     fehler += 1
             except Exception as e:
                 write(sse_line(f"  [{i:02d}/{len(events)}]  {titel}: {e}", "err"))
