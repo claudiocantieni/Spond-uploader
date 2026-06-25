@@ -5,3 +5,7 @@ dist/
 build/
 __pycache__/
 *.pyc
+.DS_Store
+Releases/
+zz_archive/
+zz_archiveJun26/
