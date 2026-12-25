@@ -32,8 +32,6 @@ UNTERGRUPPE_IDS = {
     "Biathlon":      "DB8DE88EEB1D430D92E0BF86C5E29999",
     "RLZ EN U14U16": "21488B7165CF4B2296D11C8AEF9E8F5A",
 }
-JAHR     = 2026
-ZEITZONE = "+02:00"
 
 # ══════════════════════════════════════════════════════════════
 #  LOGIK
@@ -64,14 +62,45 @@ def wer_zu_spond_gruppen(wer_zelle):
     ziele = [(l, u) for (l, u) in ziele if (l, u) not in seen and not seen.add((l, u))]
     return ziele
 
-def jahr_aus_excel(ws):
-    """Jahr aus den Datumszellen lesen; Fallback: aktuelles Jahr."""
-    for zeile in ws.iter_rows(min_row=4, max_row=50, values_only=True):
-        val = zeile[1] if len(zeile) > 1 else None
-        if isinstance(val, (datetime.date, datetime.datetime)):
-            return val.year
-    # Fallback: aktuelles Jahr
-    return datetime.date.today().year
+def startjahr_bestimmen(ws):
+    """Jahr des ersten Datums im Plan.
+
+    Quelle: Titel (z.B. "Januar 2027"), sonst echte Excel-Daten, sonst das Jahr,
+    in dem das erste Datum am nächsten bei heute liegt.
+    """
+    werte = [z[1] for z in ws.iter_rows(min_row=4, values_only=True) if len(z) > 1]
+    # 2000 ist ein Schaltjahr, damit wird auch der 29.02. erkannt
+    daten = [d for d in (parse_datum(w, 2000) for w in werte) if d]
+
+    titel = " ".join(str(v) for z in ws.iter_rows(min_row=1, max_row=2, values_only=True)
+                     for v in z if v is not None)
+    jahre = re.findall(r'\b20\d{2}\b', titel)
+    if jahre:
+        # Das letzte Jahr im Titel gehört zum Ende des Plans
+        wechsel = sum(ist_jahreswechsel(a, b) for a, b in zip(daten, daten[1:]))
+        return int(jahre[-1]) - wechsel
+    for w in werte:
+        if isinstance(w, (datetime.date, datetime.datetime)):
+            return w.year
+    heute = datetime.date.today()
+    if not daten:
+        return heute.year
+    monat = daten[0].month
+    return min((heute.year - 1, heute.year, heute.year + 1),
+               key=lambda j: abs((datetime.date(j, monat, 15) - heute).days))
+
+def ist_jahreswechsel(vorher, nachher):
+    """True, wenn zwischen zwei Plan-Daten ein Jahreswechsel liegt (z.B. Dez -> Jan)."""
+    return vorher.month - nachher.month > 6
+
+def spond_zeit(dt):
+    """Schweizer Ortszeit mit korrektem Offset (Sommerzeit +02:00, Winterzeit +01:00)."""
+    def letzter_sonntag(monat):
+        d = datetime.datetime(dt.year, monat, 31)
+        return d - datetime.timedelta(days=(d.weekday() + 1) % 7)
+    beginn = letzter_sonntag(3).replace(hour=2)
+    ende   = letzter_sonntag(10).replace(hour=3)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S") + ("+02:00" if beginn <= dt < ende else "+01:00")
 
 def parse_datum(cell_val, jahr):
     if cell_val is None:
@@ -92,7 +121,8 @@ def excel_einlesen(pfad):
     ws = wb.active
 
     # Jahr automatisch erkennen
-    jahr = jahr_aus_excel(ws)
+    jahr = startjahr_bestimmen(ws)
+    jetzt = datetime.datetime.now()
 
     # Trainer-Spalten dynamisch aus Zeile 3 lesen (ab Spalte 6, alle nicht-leeren)
     trainer_zeile = list(ws.iter_rows(min_row=3, max_row=3, values_only=True))[0]
@@ -108,6 +138,9 @@ def excel_einlesen(pfad):
         bemerkung = zeile[bemerkung_spalte] if len(zeile) > bemerkung_spalte else None
         geparstes = parse_datum(datum_wert, jahr)
         if geparstes:
+            if aktuelles_datum and ist_jahreswechsel(aktuelles_datum, geparstes):
+                jahr += 1
+                geparstes = parse_datum(datum_wert, jahr)
             aktuelles_datum = geparstes
         if not training or not zeit_str or not aktuelles_datum:
             continue
@@ -142,15 +175,19 @@ def excel_einlesen(pfad):
             "_titel": training.strip(), "_datum": aktuelles_datum,
             "_spond_label": label, "_trainer_namen": trainer,
             "heading": training.strip(),
-            "startTimestamp": start.strftime(f"%Y-%m-%dT%H:%M:%S{ZEITZONE}"),
-            "endTimestamp":   ende.strftime(f"%Y-%m-%dT%H:%M:%S{ZEITZONE}"),
+            "startTimestamp": spond_zeit(start),
+            "endTimestamp":   spond_zeit(ende),
             "location":  {"feature": (ort or "").strip()},
             "description": "\n".join(beschreibung_teile),
             "recipients": {"group": gr},
             "autoReminderType": "REMIND_48H_BEFORE",
-            "rsvpDate": (start - datetime.timedelta(hours=24)).strftime(f"%Y-%m-%dT%H:%M:%S{ZEITZONE}"),
             "type": "EVENT", "visibility": "INVITEES",
         })
+        # Spond lehnt Antwortfristen in der Vergangenheit ab: bei Trainings in den
+        # nächsten 24h weglassen. Vergangene Trainings sollen weiterhin abgelehnt werden.
+        frist = start - datetime.timedelta(hours=24)
+        if not (frist <= jetzt < start):
+            events[-1]["rsvpDate"] = spond_zeit(frist)
     return events, uebersprungen
 
 def _norm(t):

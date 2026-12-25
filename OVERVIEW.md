@@ -15,7 +15,7 @@ It runs as a small local app that opens a page in your browser where you log in 
 | `spond_gui.py` | The entire app — all logic lives here |
 | `sign_and_notarize.sh` | Script that packages and signs the Mac app |
 | `BUILD.md` | Step-by-step instructions to rebuild and ship |
-| `Releases/Spond Uploader V2.dmg` | The current Mac app ready to distribute |
+| `Releases/Spond Uploader V3.dmg` | The current Mac app ready to distribute |
 
 ---
 
@@ -45,7 +45,15 @@ Follow the 3 steps in `BUILD.md`. Short version:
 
 The whole process takes about 5–10 minutes, mostly waiting for Apple's notarization.
 
-The result goes to `Releases/Spond Uploader V2.dmg`.
+The result goes to `Releases/Spond Uploader V3.dmg`.
+
+---
+
+## Which version was sent out
+
+- **Colleague (June 2026):** very likely `Spond Uploader V2.dmg`, built 25 June 2026. This is the **Intel** version (x86_64, checked), which also runs on Apple Silicon Macs through Rosetta. Not confirmed against the message it was sent in.
+- That version has the date bug: January plans uploaded in December get the wrong year, and winter trainings would be one hour too early. It needs to be replaced with the new build.
+- **New build (25 December 2026):** also Intel, with the date fix. Signed and notarized, now in `Releases/Spond Uploader V3.dmg`. The app inside is also named V3, so it installs next to the old one. Not yet sent to the colleague. The old June version is kept in `zz_archive/Spond Uploader V2 (Juni 2026, alt).dmg`.
 
 ---
 

@@ -2,7 +2,7 @@
 
 ## Overview
 
-To ship a new release, only one build is needed: the **Intel (x86_64) macOS DMG**. Because Intel binaries run on both Intel Macs and Apple Silicon via Rosetta 2, there is no need to build a separate Silicon version. The output is `Releases/Spond Uploader V2.dmg`.
+To ship a new release, only one build is needed: the **Intel (x86_64) macOS DMG**. Because Intel binaries run on both Intel Macs and Apple Silicon via Rosetta 2, there is no need to build a separate Silicon version. The output is `Releases/Spond Uploader V3.dmg`.
 
 Windows is built automatically via GitHub Actions on every push to `main` — no manual steps needed there.
 
@@ -89,10 +89,12 @@ The final DMG lands at `/tmp/Spond Uploader.dmg`.
 ## Step 3 — Copy to Releases
 
 ```bash
-cp "/tmp/Spond Uploader.dmg" "Releases/Spond Uploader V2.dmg"
+cp "/tmp/Spond Uploader.dmg" "Releases/Spond Uploader V3.dmg"
 ```
 
 This is the file to ship.
+
+> For V3, the signed app was also renamed to `Spond Uploader V3.app` before creating the DMG, so it installs next to an older version instead of replacing it. Renaming the `.app` keeps the signature valid, but the new DMG must be notarized and stapled again. To get this directly in a new build, rename `dist/Spond Uploader.app` (e.g. to `Spond Uploader V4.app`) before running Step 2; the DMG then takes the same name.
 
 ---
 
